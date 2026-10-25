@@ -1,0 +1,133 @@
+#!/bin/sh /etc/rc.common
+
+START=95
+
+PROXY_IP="192.168.6.109"
+FAKE_IP_NET="198.18.0.0/15"
+FWMARK="0x100"
+TABLE_ID="100"
+GOOGLE_IPS_NFT="/etc/mihomo/google_ips.nft"
+TELEGRAM_IPS_NFT="/etc/mihomo/telegram_ips.nft"
+
+start() {
+    # 1. 策略路由表配置 (Table 100 默认路由指向旁路网关)
+    ip route replace default via $PROXY_IP dev br-lan table $TABLE_ID
+    ip route replace $FAKE_IP_NET via $PROXY_IP dev br-lan
+    ip rule del fwmark $FWMARK table $TABLE_ID 2>/dev/null || true
+    ip rule add fwmark $FWMARK table $TABLE_ID pref 100
+
+    # 2. 清理旧 nftables 规则
+    nft delete table inet mihomo_proxy 2>/dev/null || true
+
+    # 3. 创建基础表及局域网保留网段与 Telegram IPv6 集合
+    nft -f - << NEOF
+table inet mihomo_proxy {
+    set lan_ips {
+        type ipv4_addr
+        flags interval
+        elements = {
+            0.0.0.0/8,
+            10.0.0.0/8,
+            100.64.0.0/10,
+            127.0.0.0/8,
+            169.254.0.0/16,
+            172.16.0.0/12,
+            192.168.0.0/16,
+            224.0.0.0/4,
+            240.0.0.0/4
+        }
+    }
+
+    set telegram_ipv6 {
+        type ipv6_addr
+        flags interval
+        elements = {
+            2001:67c:4e8::/48,
+            2001:b28:f23c::/47,
+            2001:b28:f23f::/48,
+            2a0a:f280::/29
+        }
+    }
+}
+NEOF
+
+    # 4. 载入 Telegram 与 Google 纯 IP 网段集合
+    [ -f "$TELEGRAM_IPS_NFT" ] && nft -f "$TELEGRAM_IPS_NFT"
+    [ -f "$GOOGLE_IPS_NFT" ] && nft -f "$GOOGLE_IPS_NFT"
+
+    # 5. 载入分流核心链 (精准 Fake-IP + Telegram 纯 IP + Google 纯 IP)
+    nft -f - << NEOF
+table inet mihomo_proxy {
+    chain prerouting {
+        type filter hook prerouting priority mangle; policy accept;
+
+        # 1. 路由器本机服务直接放行 (DNS, Web, SSH 等)
+        fib daddr type local accept
+
+        # 2. 核心防环：旁路代理主机自身流量绝对放行直连 WAN
+        ip saddr $PROXY_IP accept
+
+        # 3. 业务隔离：网心云 PCDN 独立网段完全直连放行出 WAN
+        ip saddr 192.168.20.0/24 accept
+
+        # 4. Telegram IPv6 瞬时快速拒绝，促使客户端毫秒级回退至 IPv4
+        ip6 daddr @telegram_ipv6 reject with icmpv6 type port-unreachable
+
+        # 5. 局域网私网/广播/组播直连放行
+        ip daddr @lan_ips accept
+
+        # 6. 【方案 A 核心】：仅针对 Fake-IP (国外域名)、Telegram 纯 IP、Google 纯 IP 打标分流！
+        # 其余所有流量 (国内外真实 IP、海外未封锁直连站点) 默认不打标，走主路由硬件加速直通 WAN 口
+        ip daddr $FAKE_IP_NET ip saddr 192.168.6.0/24 meta mark set $FWMARK
+        ip daddr @telegram_ips ip saddr 192.168.6.0/24 meta mark set $FWMARK
+        ip daddr @google_ips ip saddr 192.168.6.0/24 meta mark set $FWMARK
+    }
+
+    chain output {
+        type filter hook output priority mangle; policy accept;
+
+        # 路由器自身访问本地服务或旁路主机放行
+        fib daddr type local accept
+        ip daddr $PROXY_IP accept
+
+        # Telegram IPv6 瞬时拒绝
+        ip6 daddr @telegram_ipv6 reject with icmpv6 type port-unreachable
+
+        # 私网直连放行
+        ip daddr @lan_ips accept
+
+        # 路由器自身访问 Fake-IP、Telegram 纯 IP、Google 纯 IP 打标分流
+        ip daddr $FAKE_IP_NET meta mark set $FWMARK
+        ip daddr @telegram_ips meta mark set $FWMARK
+        ip daddr @google_ips meta mark set $FWMARK
+    }
+
+    chain postrouting {
+        type nat hook postrouting priority srcnat; policy accept;
+
+        # 对所有打标分流至旁路网关的流量执行 SNAT 伪装，消除同网段不对称路由
+        ip saddr 192.168.6.0/24 meta mark $FWMARK masquerade
+    }
+}
+NEOF
+
+    # 6. 禁用 ICMP 重定向，防局域网路由干扰
+    sysctl -w net.ipv4.conf.br-lan.send_redirects=0 >/dev/null 2>&1 || true
+    sysctl -w net.ipv4.conf.all.send_redirects=0 >/dev/null 2>&1 || true
+
+    echo "Mihomo policy routing (Plan A: Accurate Fake-IP + Telegram + Google IP) started."
+}
+
+stop() {
+    nft delete table inet mihomo_proxy 2>/dev/null || true
+    ip rule del fwmark $FWMARK table $TABLE_ID 2>/dev/null || true
+    ip route del $FAKE_IP_NET 2>/dev/null || true
+    ip route flush table $TABLE_ID 2>/dev/null || true
+    echo "Mihomo policy routing and nftables rules stopped."
+}
+
+restart() {
+    stop
+    sleep 1
+    start
+}

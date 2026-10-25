@@ -1,0 +1,12 @@
+# Add custom direct domains here (one per line)
+apple.com
+aaplimg.com
+icloud.com
+mzstatic.com
+pool.ntp.org
+debian.pool.ntp.org
+time.windows.com
+time.nist.gov
+time.cloudflare.com
+time.google.com
+ntp.org

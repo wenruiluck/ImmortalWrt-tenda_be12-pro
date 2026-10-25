@@ -1,0 +1,4 @@
+0 2 * * * sleep 70 && touch /etc/banner && reboot
+30 4 * * 0 /usr/bin/update-china-ips.sh >/dev/null 2>&1
+35 4 * * 0 /usr/bin/update-google-ips.sh >/dev/null 2>&1
+40 4 * * 0 /usr/bin/update-telegram-ips.sh >/dev/null 2>&1

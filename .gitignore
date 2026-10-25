@@ -15,6 +15,7 @@
 /feeds.conf
 /files/*
 !/files/etc/
+!/files/usr/
 /target/linux/feeds
 /overlay
 /package/feeds
@@ -40,3 +41,21 @@ git-src
 !/dl/datconf*
 !/dl/mt79*
 !/dl/warp*
+
+# Sensitive and local workspace files (Prevent uploading to GitHub)
+AGENTS.md
+GEMINI.md
+agents.md
+gemini.md
+/guide/
+/local_tools/
+/dae-speedtest/
+/files/etc/dae/
+/files/etc/config/
+/files/etc/shadow
+/files/etc/passwd
+/files/etc/*.key
+/files/etc/*.pem
+/files/etc/*.crt
+
+
