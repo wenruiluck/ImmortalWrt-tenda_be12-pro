@@ -1,0 +1,17 @@
+# Google Play CDN
+gvt2.com
+googleapis.cn
+gstatic.cn
+
+# MakerWorld 国际站
+makerworld.com
+bblmw.com
+
+# Google 品牌顶级域 (labs.google / deepmind.google / antigravity.google 等 AI 服务)
+google
+
+# InfiniCloud WebDAV
+infini-cloud.net
+
+# OpenAI 静态资源与客户端更新包 CDN
+oaistatic.com

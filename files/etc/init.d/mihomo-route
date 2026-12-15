@@ -1,26 +1,33 @@
 #!/bin/sh /etc/rc.common
 
-START=95
+START=99
 
-PROXY_IP="192.168.6.109"
-FAKE_IP_NET="198.18.0.0/15"
-FWMARK="0x100"
-TABLE_ID="100"
-GOOGLE_IPS_NFT="/etc/mihomo/google_ips.nft"
-TELEGRAM_IPS_NFT="/etc/mihomo/telegram_ips.nft"
+route_lock() {
+    exec 9>/var/lock/singbox-route.lock
+    flock -x 9
+}
+
+clear_routes() {
+    nft delete table inet mihomo_proxy 2>/dev/null || true
+    ip rule del fwmark 0x100 table 100 2>/dev/null || true
+    ip route flush table 100 2>/dev/null || true
+}
 
 start() {
-    # 1. 策略路由表配置 (Table 100 默认路由指向旁路网关)
-    ip route replace default via $PROXY_IP dev br-lan table $TABLE_ID
-    ip route replace $FAKE_IP_NET via $PROXY_IP dev br-lan
-    ip rule del fwmark $FWMARK table $TABLE_ID 2>/dev/null || true
-    ip rule add fwmark $FWMARK table $TABLE_ID pref 100
+    route_lock || return 1
+    if [ "${SINGBOX_ROUTE_CHECK_ONLY:-0}" != 1 ] && { ! pidof sing-box >/dev/null ||
+       ! awk '$2 == "0100007F:1ED4" && $4 == "0A" { found=1 } END { exit !found }' /proc/net/tcp; }; then
+        clear_routes
+        return 0
+    fi
 
-    # 2. 清理旧 nftables 规则
-    nft delete table inet mihomo_proxy 2>/dev/null || true
+    local rules
+    rules=$(mktemp /tmp/singbox-nft.XXXXXX) || return 1
+    if nft list table inet mihomo_proxy >/dev/null 2>&1; then
+        printf 'delete table inet mihomo_proxy\n' > "$rules"
+    fi
 
-    # 3. 创建基础表及局域网保留网段与 Telegram IPv6 集合
-    nft -f - << NEOF
+    cat >> "$rules" <<'NEOF'
 table inet mihomo_proxy {
     set lan_ips {
         type ipv4_addr
@@ -48,86 +55,90 @@ table inet mihomo_proxy {
             2a0a:f280::/29
         }
     }
+
+    set google_ipv6 {
+        type ipv6_addr
+        flags interval
+        elements = {
+            2001:4860::/32,
+            2404:6800::/32,
+            2600:1901::/32,
+            2607:f8b0::/32,
+            2800:3f0::/32,
+            2a00:1450::/32,
+            2c0f:fb50::/32
+        }
+    }
 }
 NEOF
 
-    # 4. 载入 Telegram 与 Google 纯 IP 网段集合
-    [ -f "$TELEGRAM_IPS_NFT" ] && nft -f "$TELEGRAM_IPS_NFT"
-    [ -f "$GOOGLE_IPS_NFT" ] && nft -f "$GOOGLE_IPS_NFT"
+    cat "${SINGBOX_TELEGRAM_RULES:-/etc/mihomo/telegram_ips.nft}" \
+        "${SINGBOX_GOOGLE_RULES:-/etc/mihomo/google_ips.nft}" >> "$rules" || { rm -f "$rules"; return 1; }
 
-    # 5. 载入分流核心链 (精准 Fake-IP + Telegram 纯 IP + Google 纯 IP)
-    nft -f - << NEOF
+    cat >> "$rules" <<'NEOF'
 table inet mihomo_proxy {
+    chain proxy_local {
+        meta l4proto { tcp, udp } counter meta mark set 0x100 tproxy ip to 127.0.0.1:7892 accept
+    }
+
     chain prerouting {
         type filter hook prerouting priority mangle; policy accept;
-
-        # 1. 路由器本机服务直接放行 (DNS, Web, SSH 等)
+        meta mark 0x200 return
+        meta mark 0x100 jump proxy_local
         fib daddr type local accept
-
-        # 2. 核心防环：旁路代理主机自身流量绝对放行直连 WAN
-        ip saddr $PROXY_IP accept
-
-        # 3. 业务隔离：网心云 PCDN 独立网段完全直连放行出 WAN
-        ip saddr 192.168.20.0/24 accept
-
-        # 4. Telegram IPv6 瞬时快速拒绝，促使客户端毫秒级回退至 IPv4
+        iifname != "br-lan" return
         ip6 daddr @telegram_ipv6 reject with icmpv6 type port-unreachable
-
-        # 5. 局域网私网/广播/组播直连放行
-        ip daddr @lan_ips accept
-
-        # 6. 【方案 A 核心】：仅针对 Fake-IP (国外域名)、Telegram 纯 IP、Google 纯 IP 打标分流！
-        # 其余所有流量 (国内外真实 IP、海外未封锁直连站点) 默认不打标，走主路由硬件加速直通 WAN 口
-        ip daddr $FAKE_IP_NET ip saddr 192.168.6.0/24 meta mark set $FWMARK
-        ip daddr @telegram_ips ip saddr 192.168.6.0/24 meta mark set $FWMARK
-        ip daddr @google_ips ip saddr 192.168.6.0/24 meta mark set $FWMARK
+        ip6 daddr @google_ipv6 reject with icmpv6 type port-unreachable
+        ip daddr @lan_ips return
+        ip daddr 198.18.0.0/15 udp dport 443 reject with icmp type port-unreachable
+        ip daddr @google_ips udp dport 443 reject with icmp type port-unreachable
+        ip saddr 192.168.6.0/24 ip daddr 198.18.0.0/15 jump proxy_local
+        ip saddr 192.168.6.0/24 ip daddr @telegram_ips jump proxy_local
+        ip saddr 192.168.6.0/24 ip daddr @google_ips jump proxy_local
     }
 
     chain output {
-        type filter hook output priority mangle; policy accept;
-
-        # 路由器自身访问本地服务或旁路主机放行
-        fib daddr type local accept
-        ip daddr $PROXY_IP accept
-
-        # Telegram IPv6 瞬时拒绝
+        type route hook output priority mangle; policy accept;
+        meta mark 0x200 return
+        fib daddr type local return
         ip6 daddr @telegram_ipv6 reject with icmpv6 type port-unreachable
-
-        # 私网直连放行
-        ip daddr @lan_ips accept
-
-        # 路由器自身访问 Fake-IP、Telegram 纯 IP、Google 纯 IP 打标分流
-        ip daddr $FAKE_IP_NET meta mark set $FWMARK
-        ip daddr @telegram_ips meta mark set $FWMARK
-        ip daddr @google_ips meta mark set $FWMARK
-    }
-
-    chain postrouting {
-        type nat hook postrouting priority srcnat; policy accept;
-
-        # 对所有打标分流至旁路网关的流量执行 SNAT 伪装，消除同网段不对称路由
-        ip saddr 192.168.6.0/24 meta mark $FWMARK masquerade
+        ip6 daddr @google_ipv6 reject with icmpv6 type port-unreachable
+        ip daddr @lan_ips return
+        ip daddr 198.18.0.0/15 udp dport 443 reject with icmp type port-unreachable
+        ip daddr @google_ips udp dport 443 reject with icmp type port-unreachable
+        ip daddr 198.18.0.0/15 meta l4proto { tcp, udp } counter meta mark set 0x100
+        ip daddr @telegram_ips meta l4proto { tcp, udp } counter meta mark set 0x100
+        ip daddr @google_ips meta l4proto { tcp, udp } counter meta mark set 0x100
     }
 }
 NEOF
 
-    # 6. 禁用 ICMP 重定向，防局域网路由干扰
-    sysctl -w net.ipv4.conf.br-lan.send_redirects=0 >/dev/null 2>&1 || true
-    sysctl -w net.ipv4.conf.all.send_redirects=0 >/dev/null 2>&1 || true
+    nft -c -f "$rules" || { rm -f "$rules"; return 1; }
+    if [ "${SINGBOX_ROUTE_CHECK_ONLY:-0}" = 1 ]; then
+        rm -f "$rules"
+        return 0
+    fi
 
-    echo "Mihomo policy routing (Plan A: Accurate Fake-IP + Telegram + Google IP) started."
+    ip route del default table 100 2>/dev/null || true
+    ip route replace local 0.0.0.0/0 dev lo table 100 || { rm -f "$rules"; return 1; }
+    if ! ip rule show | grep -q '^100:.*fwmark 0x100 lookup 100'; then
+        ip rule add fwmark 0x100 table 100 pref 100 || { rm -f "$rules"; return 1; }
+    fi
+
+    nft -f "$rules"
+    local result=$?
+    rm -f "$rules"
+    [ "$result" = 0 ] || return "$result"
+
+    ip route del 198.18.0.0/15 2>/dev/null || true
+    logger -t singbox-route "Local TPROXY routing ready"
 }
 
 stop() {
-    nft delete table inet mihomo_proxy 2>/dev/null || true
-    ip rule del fwmark $FWMARK table $TABLE_ID 2>/dev/null || true
-    ip route del $FAKE_IP_NET 2>/dev/null || true
-    ip route flush table $TABLE_ID 2>/dev/null || true
-    echo "Mihomo policy routing and nftables rules stopped."
+    route_lock || return 1
+    clear_routes
 }
 
 restart() {
-    stop
-    sleep 1
     start
 }

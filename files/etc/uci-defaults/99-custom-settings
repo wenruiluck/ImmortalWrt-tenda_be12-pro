@@ -3,11 +3,10 @@
 # This script runs automatically once upon firstboot and deletes itself upon success (exit 0).
 
 # ========================================================
-# 1. Network: LAN & VLAN 20 (PCDN)
+# 1. Network: LAN & Packet Steering
 # ========================================================
 uci set network.globals.packet_steering='1'
 
-# Configure LAN interface IP
 uci set network.lan.ipaddr='192.168.6.1'
 uci set network.lan.netmask='255.255.255.0'
 uci set network.lan.ip6assign='64'
@@ -15,47 +14,11 @@ uci set network.lan.delegate='0'
 uci -q del_list network.lan.ip6class='wan_6'
 uci add_list network.lan.ip6class='wan_6'
 
-# Configure VLAN 20 802.1Q devices on lan4 & lan5
-uci -q delete network.dev_lan4_20
-uci set network.dev_lan4_20=device
-uci set network.dev_lan4_20.name='lan4.20'
-uci set network.dev_lan4_20.type='8021q'
-uci set network.dev_lan4_20.ifname='lan4'
-uci set network.dev_lan4_20.vid='20'
-
-uci -q delete network.dev_lan5_20
-uci set network.dev_lan5_20=device
-uci set network.dev_lan5_20.name='lan5.20'
-uci set network.dev_lan5_20.type='8021q'
-uci set network.dev_lan5_20.ifname='lan5'
-uci set network.dev_lan5_20.vid='20'
-
-# Bridge for VLAN 20
-uci -q delete network.br_pcdn
-uci set network.br_pcdn=device
-uci set network.br_pcdn.name='br-pcdn'
-uci set network.br_pcdn.type='bridge'
-uci -q delete network.br_pcdn.ports
-uci add_list network.br_pcdn.ports='lan4.20'
-uci add_list network.br_pcdn.ports='lan5.20'
-
-# PCDN interface
-uci -q delete network.pcdn
-uci set network.pcdn=interface
-uci set network.pcdn.device='br-pcdn'
-uci set network.pcdn.proto='static'
-uci set network.pcdn.ipaddr='192.168.20.1'
-uci set network.pcdn.netmask='255.255.255.0'
-uci set network.pcdn.ip6assign='64'
-uci -q del_list network.pcdn.ip6class='wan_6'
-uci add_list network.pcdn.ip6class='wan_6'
-
 uci commit network
 
 # ========================================================
-# 2. DHCP & DNS (Forward to MosDNS 5335)
+# 2. DHCP & DNS (Forward to ChinaDNS-NG 127.0.0.1#5335)
 # ========================================================
-# dnsmasq upstream -> MosDNS (127.0.0.1#5335) with high performance cache
 uci set dhcp.@dnsmasq[0].noresolv='1'
 uci -q delete dhcp.@dnsmasq[0].server
 uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#5335'
@@ -65,114 +28,34 @@ uci set dhcp.@dnsmasq[0].use_stale_cache='3600'
 uci set dhcp.@dnsmasq[0].nonegcache='1'
 uci set dhcp.@dnsmasq[0].dns_redirect='1'
 
-# LAN DHCPv6
 uci set dhcp.lan.dhcpv4='server'
 uci set dhcp.lan.ra='server'
 uci set dhcp.lan.dhcpv6='server'
 uci set dhcp.lan.max_preferred_lifetime='2700'
 uci set dhcp.lan.max_valid_lifetime='5400'
 
-# PCDN DHCP service
-uci -q delete dhcp.pcdn
-uci set dhcp.pcdn=dhcp
-uci set dhcp.pcdn.interface='pcdn'
-uci set dhcp.pcdn.start='100'
-uci set dhcp.pcdn.limit='150'
-uci set dhcp.pcdn.leasetime='12h'
-uci set dhcp.pcdn.dhcpv4='server'
-uci set dhcp.pcdn.ra='server'
-uci set dhcp.pcdn.dhcpv6='server'
-
-# Fixed IPv6 hostid ::109 for Armbian host
-uci -q delete dhcp.armbian
-uci set dhcp.armbian=host
-uci set dhcp.armbian.name='armbian'
-uci set dhcp.armbian.ip='192.168.6.109'
-uci set dhcp.armbian.hostid='109'
-
 uci commit dhcp
 
 # ========================================================
-# 3. Firewall: Isolation & WireGuard Forwarding
+# 3. Firewall: FullCone NAT1, DNS Redirect & Local TPROXY Include
 # ========================================================
-# Enable Full Cone NAT1
 uci set firewall.@defaults[0].fullcone='1'
 
-# PCDN Zone
-if ! uci show firewall | grep -q "zone.*name='pcdn'"; then
-    uci add firewall zone
-    uci set firewall.@zone[-1].name='pcdn'
-    uci set firewall.@zone[-1].input='REJECT'
-    uci set firewall.@zone[-1].output='ACCEPT'
-    uci set firewall.@zone[-1].forward='REJECT'
-    uci add_list firewall.@zone[-1].network='pcdn'
+# Redirect LAN DNS (TCP/UDP 53) to router local dnsmasq
+uci -q delete firewall.dns_redirect
+uci set firewall.dns_redirect=redirect
+uci set firewall.dns_redirect.name='Redirect-DNS'
+uci set firewall.dns_redirect.src='lan'
+uci set firewall.dns_redirect.src_dport='53'
+uci set firewall.dns_redirect.proto='tcp udp'
+uci set firewall.dns_redirect.target='DNAT'
 
-    # Forwarding: pcdn -> wan (Direct WAN outbound)
-    uci add firewall forwarding
-    uci set firewall.@forwarding[-1].src='pcdn'
-    uci set firewall.@forwarding[-1].dest='wan'
-
-    # Forwarding: lan -> pcdn (LAN can access PCDN Web UI)
-    uci add firewall forwarding
-    uci set firewall.@forwarding[-1].src='lan'
-    uci set firewall.@forwarding[-1].dest='pcdn'
-
-    # Allow PCDN DHCP & DNS & ICMPv6
-    uci add firewall rule
-    uci set firewall.@rule[-1].name='Allow-PCDN-DHCP'
-    uci set firewall.@rule[-1].src='pcdn'
-    uci set firewall.@rule[-1].proto='udp'
-    uci set firewall.@rule[-1].dest_port='67'
-    uci set firewall.@rule[-1].target='ACCEPT'
-
-    uci add firewall rule
-    uci set firewall.@rule[-1].name='Allow-PCDN-DNS'
-    uci set firewall.@rule[-1].src='pcdn'
-    uci set firewall.@rule[-1].proto='tcp udp'
-    uci set firewall.@rule[-1].dest_port='53'
-    uci set firewall.@rule[-1].target='ACCEPT'
-
-    uci add firewall rule
-    uci set firewall.@rule[-1].name='Allow-PCDN-ICMPv6'
-    uci set firewall.@rule[-1].src='pcdn'
-    uci set firewall.@rule[-1].proto='icmp'
-    uci set firewall.@rule[-1].family='ipv6'
-    uci set firewall.@rule[-1].target='ACCEPT'
-fi
-
-# WireGuard Port Forwarding (WAN UDP 51820 -> 192.168.6.109:51820)
-uci -q delete firewall.wg_forward_109
-uci set firewall.wg_forward_109=redirect
-uci set firewall.wg_forward_109.name='WireGuard-Forward-109'
-uci set firewall.wg_forward_109.src='wan'
-uci set firewall.wg_forward_109.proto='udp'
-uci set firewall.wg_forward_109.src_dport='51820'
-uci set firewall.wg_forward_109.dest='lan'
-uci set firewall.wg_forward_109.dest_ip='192.168.6.109'
-uci set firewall.wg_forward_109.dest_port='51820'
-uci set firewall.wg_forward_109.target='DNAT'
-
-# WireGuard IPv6 Inbound Rule (WAN UDP 51820 -> Armbian ::109)
-uci -q delete firewall.wg_ipv6_109
-uci set firewall.wg_ipv6_109=rule
-uci set firewall.wg_ipv6_109.name='Allow-WireGuard-IPv6-109'
-uci set firewall.wg_ipv6_109.src='wan'
-uci set firewall.wg_ipv6_109.dest='lan'
-uci set firewall.wg_ipv6_109.family='ipv6'
-uci set firewall.wg_ipv6_109.proto='udp'
-uci set firewall.wg_ipv6_109.dest_port='51820'
-uci set firewall.wg_ipv6_109.target='ACCEPT'
-
-# Armbian General IPv6 Management
-uci -q delete firewall.armbian_ipv6
-uci set firewall.armbian_ipv6=rule
-uci set firewall.armbian_ipv6.name='Allow-Armbian-IPv6'
-uci set firewall.armbian_ipv6.src='wan'
-uci set firewall.armbian_ipv6.dest='lan'
-uci set firewall.armbian_ipv6.family='ipv6'
-uci set firewall.armbian_ipv6.proto='all'
-uci add_list firewall.armbian_ipv6.dest_ip='::109/-64'
-uci set firewall.armbian_ipv6.target='ACCEPT'
+# Restore local sing-box TPROXY rules after firewall reload
+uci -q delete firewall.singbox_route
+uci set firewall.singbox_route=include
+uci set firewall.singbox_route.type='script'
+uci set firewall.singbox_route.path='/etc/sing-box/firewall-include.sh'
+uci set firewall.singbox_route.fw4_compatible='1'
 
 uci commit firewall
 
@@ -207,10 +90,10 @@ uci commit system
 # ========================================================
 # 6. Enable Services & Permissions
 # ========================================================
-chmod +x /etc/init.d/mosdns /etc/init.d/mihomo-route 2>/dev/null || true
-chmod +x /usr/bin/*.sh /usr/sbin/*.sh 2>/dev/null || true
+chmod +x /etc/init.d/mihomo-route /etc/sing-box/firewall-include.sh 2>/dev/null || true
+chmod +x /usr/bin/*.sh 2>/dev/null || true
 
-/etc/init.d/mosdns enable 2>/dev/null || true
+/etc/init.d/chinadns-ng enable 2>/dev/null || true
 /etc/init.d/mihomo-route enable 2>/dev/null || true
 
 exit 0

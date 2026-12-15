@@ -1,0 +1,29 @@
+# 时间同步防环直连
+pool.ntp.org
+debian.pool.ntp.org
+time.windows.com
+time.nist.gov
+time.cloudflare.com
+time.google.com
+ntp.org
+
+# Apple 全业务国内 CDN 极速直连 (OTA 更新、App Store、iCloud、APNs 推送加速)
+apple.com
+cdn-apple.com
+aaplimg.com
+icloud.com
+icloud-content.com
+itunes.com
+mzstatic.com
+me.com
+appstore.com
+apple-cloudkit.com
+apple-livephotoskit.com
+apple-mapkit.com
+apple-support.net
+apple-dns.net
+push-apple.com.akadns.net
+courier-push-apple.com.akadns.net
+apple.com.akadns.net
+itunes-apple.com.akadns.net
+www-cdn.icloud.com.akadns.net
