@@ -86,6 +86,12 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
+      - name: Apply Custom sing-box Patches
+        run: |
+          set -euo pipefail
+          mkdir -p feeds/packages/net/sing-box/patches
+          cp -v patches/sing-box/*.patch feeds/packages/net/sing-box/patches/
+
       - name: Load Configuration (${{ matrix.config_name }})
         run: |
           CONFIG_FILE="defconfig/${{ matrix.config_file }}.config"
@@ -204,7 +210,7 @@ jobs:
               - `luci-app-ddns`: 动态 DNS 配置界面
               - `luci-i18n-ddns-zh-cn`: DDNS 中文语言包
               - `chinadns-ng`: 轻量级 C 语言 DNS 智能分流（预置 Apple CDN 直连白名单与 GFW 更新脚本）
-              - `sing-box-tiny`: 精简版透明代理核心（仅启用 `with_utls,with_clash_api`，搭配 nftables TPROXY）
+              - `sing-box-tiny`: 精简版透明代理核心（仅启用 `with_utls,with_clash_api`，内置 REALITY ML-KEM 与 Fake-IP 持久化补丁，搭配 nftables TPROXY）
               - `curl` / `tcpdump-mini` / `iperf3-ssl` / `conntrack`: 网络诊断与连接跟踪工具
               - `kmod-nft-tproxy` / `kmod-nft-socket` / `kmod-tun` / `kmod-wireguard`: TPROXY 与 VPN 隧道内核模块
               - `luci-app-ttyd` / `ttyd`: 网页终端
