@@ -1,6 +1,6 @@
 BASE_REPO=https://github.com/padavanonly/immortalwrt-mt798x-6.6.git
 BASE_BRANCH=mt798x-mt799x-6.6-mtwifi
-BASE_COMMIT=30fbc1d6deba23c0e850185021e9ee42214925eb
+BASE_COMMIT=60d2c1ed1fad0dcdabfecb6137a721b109aaa89c
 
 OPENWRT_REPO=https://github.com/openwrt/openwrt.git
 OPENWRT_BE12_INITIAL=7d79346581582fd609513640ccde74b0ca2537cc
